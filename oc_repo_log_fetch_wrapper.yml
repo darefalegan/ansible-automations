@@ -1,0 +1,104 @@
+---
+- hosts: localhost
+  serial: 1
+  become: no
+  gather_facts: no
+
+  vars:
+    v_home: /home/ansible/ansible_workspace/Openshift/services/oc_repo_log_fetch/
+    v_temp: "{{ v_home ~ 'temp/' }}"
+    v_template_path: "{{ v_home ~ 'oc_repo_log_fetch_template.yml' }}"
+    v_local_repo: "{{ v_home ~ 'local_repo/ansibleFileShipper/' }}"
+    v_cfg_path: "{{ v_local_repo ~ 'config_oc/' }}"
+    v_log_path: "{{ v_local_repo ~ 'logs_oc/' }}"
+    v_invalid_cfg_files: []
+
+  vars_files:
+    - /etc/ansible/group_vars/all/vault
+
+  tasks:
+    
+    - name: Logging in to Openshift Integration Project...
+      include_role:
+        name: oc_login
+   
+    - name: Pulling new Config files from Azure repo... 
+      shell:
+        cmd: git pull {{ file_shipper_repo }}
+        chdir: "{{ v_local_repo }}"
+      async: 30
+      poll: 2
+      failed_when: no
+      register: v_gpl
+
+    - name: Finding new config files...
+      find:
+        paths: "{{ v_cfg_path }}"
+        patterns: '*.cfg'
+      register: v_fcfg
+
+    - meta: end_play
+      when: v_fcfg.files | map(attribute='path') | list | length == 0 | int
+
+    - name: Linting config files for syntax errors...
+      shell: /home/ansible/.local/bin/yamllint {{ item }}
+      register: v_lint_out
+      failed_when: no
+      ignore_errors: yes
+      with_items: "{{ v_fcfg.files | map(attribute='path') | list }}"
+
+    - name: Obtaining data on badly formatted config files...
+      set_fact:
+        p_recipients: "{{ p_recipients | default([]) + [lookup('file',item.item) | regex_search('[a-zA-Z]+.[a-zA-Z]+@bankone.com')] }}"
+        p_body: "Your Ansible Shipper config file is badly formatted. Kindly check indentation and syntaxes."
+        p_subject: "Invalid Openshift Log Request"
+        v_invalid_cfg_files: "{{ v_invalid_cfg_files | default([]) + [item.item]  }}"
+      with_items: "{{ v_lint_out.results }}"
+      when: "'wrong indentation' in item.stdout or 'syntax error' in item.stdout"
+
+    - name: Deleting badly formatted config files...
+      file:
+        path: "{{ item }}"
+        state: absent
+      with_items: "{{ v_invalid_cfg_files }}"
+      when: v_invalid_cfg_files | length | int > 0 | int
+
+    - name: Sending mails for badly formatted config files...
+      include_role:
+        name: send_mail_only
+      when: v_invalid_cfg_files is defined and v_invalid_cfg_files | length | int > 0 | int and p_recipients is defined and p_recipients | length | int > 0 | int
+      
+    - name: Placing found .cfg files in template...
+      shell: cp {{ v_template_path }} {{ v_temp ~ item.split('/')[-1] | replace('.cfg','.yml') }}; sed -i 's|####|{{item}}|g' {{ v_temp ~ item.split('/')[-1] | replace('.cfg','.yml') }};
+      with_items: "{{ v_fcfg.files | map(attribute='path') | list | difference(v_invalid_cfg_files) | list }}"
+
+    - name: Finding newly generated Ansible Playbooks...
+      find:
+        paths: "{{ v_temp }}"
+        patterns: '*.yml'
+      register: v_fplb
+
+    - name: Running generated playbooks...
+      shell: /usr/bin/ansible-playbook {{ item }}
+      async: 300
+      poll: 0
+      register: v_r_play
+      failed_when: no
+      with_items: "{{ v_fplb.files | map(attribute='path') | list }}"
+
+    - name: Checking Status of playbooks...
+      async_status:
+        jid: "{{ item.ansible_job_id }}"
+      register: v_r_play_result
+      until: v_r_play_result.finished
+      retries: 300
+      delay: 2
+      ignore_errors: yes
+      failed_when: no
+      with_items: "{{ v_r_play.results }}"
+    
+    - name: Clearing temporary artifacts..
+      file:
+        path: "{{ item }}"
+        state: absent
+      with_items: "{{ v_fcfg.files | map(attribute='path') | list | difference(v_invalid_cfg_files) | list + v_fplb.files | map(attribute='path') | list }}"

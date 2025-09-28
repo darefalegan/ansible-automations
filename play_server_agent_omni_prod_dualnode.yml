@@ -1,0 +1,124 @@
+---
+- hosts: ['pngserver1','pngserver2']
+  become: no
+  gather_facts: no
+  serial: 1
+
+  vars:
+    p_home_path: ['/omni/app/JVM1/','/omni/app/JVM2/']
+
+  tasks:
+  
+  - name: Create new directory for the Appdynamics Installation
+    file:
+      path: "{{item ~ 'AppDynamics/AppServerAgent'}}"
+      state: directory
+      mode: '775'
+    with_items: "{{ p_home_path }}"
+
+  - name: Copy new archive from Ansible to destination host
+    copy:
+      src: /home/ansible/AppServerAgent-1.8-22.8.0.34104.zip
+      dest: "{{ item }}"
+      mode: '775'
+    with_items: "{{ p_home_path }}"
+    no_log: True
+
+  - name: Unarchiving new Server agent on destination host
+    unarchive:
+      src: "{{ item ~ 'AppServerAgent-1.8-22.8.0.34104.zip' }}"
+      dest: "{{ item ~ 'AppDynamics/AppServerAgent/' }}"
+      remote_src: yes
+    with_items: "{{ p_home_path }}"      
+
+  - name: Copy Certificate Keystore from Ansible to destination host
+    copy:
+      src: /home/ansible/cacerts.jks
+      dest: "{{ item ~ 'AppDynamics/AppServerAgent/ver22.8.0.34104/conf/' }}"
+      mode: '775'
+    with_items: "{{ p_home_path }}"
+    no_log: True
+
+  - name: Ensuring previous AppD env variables are deleted from standalone.sh...
+    lineinfile:
+      path: "{{ item ~ 'jboss-eap-7.0/bin/standalone.sh' }}"
+      regexp: '^export JAVA_OPTS'
+      state: absent
+    with_items: "{{ p_home_path }}"
+    
+  - name: Inserting test line into jboss config...
+    lineinfile:
+      path: "{{ item ~ 'jboss-eap-7.0/bin/standalone.sh' }}"
+      insertbefore: '^while true; do'
+      line: export JAVA_OPTS="$JAVA_OPTS -javaagent:{{item}}AppDynamics/AppServerAgent/javaagent.jar -Dappdynamics.agent.uniqueHostId={{inventory_hostname ~ '_' ~ item[-2]}} -Dappdynamics.http.proxyHost=10.244.173.20 -Dappdynamics.http.proxyPort=8080 "
+      regexp: '^export JAVA_OPTS'
+    with_items: "{{ p_home_path }}"
+
+  - name: Update config file(s) for node 1...
+    shell: warn=no {{item}}
+    register: ps
+    failed_when: ps is undefined
+    with_items:
+    - sed -i 's|<controller-host></controller-host>|<controller-host>bankone.saas.appdynamics.com</controller-host>|g' /omni/app/JVM1/AppDynamics/AppServerAgent/ver22.8.0.34104/conf/controller-info.xml
+    - sed -i 's|<controller-port></controller-port>|<controller-port>443</controller-port>|g' /omni/app/JVM1/AppDynamics/AppServerAgent/ver22.8.0.34104/conf/controller-info.xml
+    - sed -i 's|<controller-ssl-enabled></controller-ssl-enabled>|<controller-ssl-enabled>true</controller-ssl-enabled>|g' /omni/app/JVM1/AppDynamics/AppServerAgent/ver22.8.0.34104/conf/controller-info.xml
+    - sed -i 's|<application-name></application-name>|<application-name>Retroflow</application-name>|g' /omni/app/JVM1/AppDynamics/AppServerAgent/ver22.8.0.34104/conf/controller-info.xml
+    - sed -i 's|<tier-name></tier-name>|<tier-name>Omni</tier-name>|g' /omni/app/JVM1/AppDynamics/AppServerAgent/ver22.8.0.34104/conf/controller-info.xml
+    - sed -i 's|<node-name></node-name>|<node-name>{{inventory_hostname | lower ~ '_1'}}</node-name>|g' /omni/app/JVM1/AppDynamics/AppServerAgent/ver22.8.0.34104/conf/controller-info.xml
+    - sed -i 's|<credential-store-password></credential-store-password>|<controller-keystore-password>appdynamics</controller-keystore-password>|g' /omni/app/JVM1/AppDynamics/AppServerAgent/ver22.8.0.34104/conf/controller-info.xml
+    - sed -i 's|<credential-store-filename></credential-store-filename>|<controller-keystore-filename>/omni/app/JVM1/AppDynamics/AppServerAgent/ver22.8.0.34104/conf/cacerts.jks</controller-keystore-filename>|g' /omni/app/JVM1/AppDynamics/AppServerAgent/ver22.8.0.34104/conf/controller-info.xml
+    - sed -i 's|<account-name></account-name>|<account-name>bankone</account-name>|g' /omni/app/JVM1/AppDynamics/AppServerAgent/ver22.8.0.34104/conf/controller-info.xml
+    - sed -i 's|<account-access-key></account-access-key>|<account-access-key>8uir5e9awx9s</account-access-key>|g' /omni/app/JVM1/AppDynamics/AppServerAgent/ver22.8.0.34104/conf/controller-info.xml
+
+    #####################################################################################################
+    - sed -i 's|<controller-host></controller-host>|<controller-host>bankone.saas.appdynamics.com</controller-host>|g' /omni/app/JVM1/AppDynamics/AppServerAgent/conf/controller-info.xml
+    - sed -i 's|<controller-port></controller-port>|<controller-port>443</controller-port>|g' /omni/app/JVM1/AppDynamics/AppServerAgent/conf/controller-info.xml
+    - sed -i 's|<controller-ssl-enabled></controller-ssl-enabled>|<controller-ssl-enabled>true</controller-ssl-enabled>|g' /omni/app/JVM1/AppDynamics/AppServerAgent/conf/controller-info.xml
+    - sed -i 's|<application-name></application-name>|<application-name>Retroflow</application-name>|g' /omni/app/JVM1/AppDynamics/AppServerAgent/conf/controller-info.xml
+    - sed -i 's|<tier-name></tier-name>|<tier-name>Omni</tier-name>|g' /omni/app/JVM1/AppDynamics/AppServerAgent/conf/controller-info.xml
+    - sed -i 's|<node-name></node-name>|<node-name>{{inventory_hostname | lower ~ '_1'}}</node-name>|g' /omni/app/AppDynamics/AppServerAgent/conf/controller-info.xml
+    - sed -i 's|<credential-store-password></credential-store-password>|<controller-keystore-password>appdynamics</controller-keystore-password>|g' /omni/app/JVM1/AppDynamics/AppServerAgent/conf/controller-info.xml
+    - sed -i 's|<credential-store-filename></credential-store-filename>|<controller-keystore-filename>/omni/app/JVM1/AppDynamics/AppServerAgent/ver22.8.0.34104/conf/cacerts.jks</controller-keystore-filename>|g' /omni/app/JVM1/AppDynamics/AppServerAgent/conf/controller-info.xml
+    - sed -i 's|<account-name></account-name>|<account-name>bankone</account-name>|g' /omni/app/JVM1/AppDynamics/AppServerAgent/conf/controller-info.xml
+    - sed -i 's|<account-access-key></account-access-key>|<account-access-key>8uir5e9awx9s</account-access-key>|g' /omni/app/JVM1/AppDynamics/AppServerAgent/conf/controller-info.xml
+    #####################################################################################################
+    
+  - name: Update config file(s) for node 2...
+    shell: warn=no {{item}}
+    register: ps
+    failed_when: ps is undefined
+    with_items:
+    - sed -i 's|<controller-host></controller-host>|<controller-host>bankone.saas.appdynamics.com</controller-host>|g' /omni/app/JVM2/AppDynamics/AppServerAgent/ver22.8.0.34104/conf/controller-info.xml
+    - sed -i 's|<controller-port></controller-port>|<controller-port>443</controller-port>|g' /omni/app/JVM2/AppDynamics/AppServerAgent/ver22.8.0.34104/conf/controller-info.xml
+    - sed -i 's|<controller-ssl-enabled></controller-ssl-enabled>|<controller-ssl-enabled>true</controller-ssl-enabled>|g' /omni/app/JVM2/AppDynamics/AppServerAgent/ver22.8.0.34104/conf/controller-info.xml
+    - sed -i 's|<application-name></application-name>|<application-name>Retroflow</application-name>|g' /omni/app/JVM2/AppDynamics/AppServerAgent/ver22.8.0.34104/conf/controller-info.xml
+    - sed -i 's|<tier-name></tier-name>|<tier-name>Omni</tier-name>|g' /omni/app/JVM2/AppDynamics/AppServerAgent/ver22.8.0.34104/conf/controller-info.xml
+    - sed -i 's|<node-name></node-name>|<node-name>{{inventory_hostname | lower ~ '_2'}}</node-name>|g' /omni/app/JVM2/AppDynamics/AppServerAgent/ver22.8.0.34104/conf/controller-info.xml
+    - sed -i 's|<credential-store-password></credential-store-password>|<controller-keystore-password>appdynamics</controller-keystore-password>|g' /omni/app/JVM2/AppDynamics/AppServerAgent/ver22.8.0.34104/conf/controller-info.xml
+    - sed -i 's|<credential-store-filename></credential-store-filename>|<controller-keystore-filename>/omni/app/JVM2/AppDynamics/AppServerAgent/ver22.8.0.34104/conf/cacerts.jks</controller-keystore-filename>|g' /omni/app/JVM2/AppDynamics/AppServerAgent/ver22.8.0.34104/conf/controller-info.xml
+    - sed -i 's|<account-name></account-name>|<account-name>bankone</account-name>|g' /omni/app/JVM2/AppDynamics/AppServerAgent/ver22.8.0.34104/conf/controller-info.xml
+    - sed -i 's|<account-access-key></account-access-key>|<account-access-key>8uir5e9awx9s</account-access-key>|g' /omni/app/JVM2/AppDynamics/AppServerAgent/ver22.8.0.34104/conf/controller-info.xml
+
+    #####################################################################################################
+    - sed -i 's|<controller-host></controller-host>|<controller-host>bankone.saas.appdynamics.com</controller-host>|g' /omni/app/JVM2/AppDynamics/AppServerAgent/conf/controller-info.xml
+    - sed -i 's|<controller-port></controller-port>|<controller-port>443</controller-port>|g' /omni/app/JVM2/AppDynamics/AppServerAgent/conf/controller-info.xml
+    - sed -i 's|<controller-ssl-enabled></controller-ssl-enabled>|<controller-ssl-enabled>true</controller-ssl-enabled>|g' /omni/app/JVM2/AppDynamics/AppServerAgent/conf/controller-info.xml
+    - sed -i 's|<application-name></application-name>|<application-name>Retroflow</application-name>|g' /omni/app/JVM2/AppDynamics/AppServerAgent/conf/controller-info.xml
+    - sed -i 's|<tier-name></tier-name>|<tier-name>Omni</tier-name>|g' /omni/app/JVM2/AppDynamics/AppServerAgent/conf/controller-info.xml
+    - sed -i 's|<node-name></node-name>|<node-name>{{inventory_hostname | lower ~ '_2'}}</node-name>|g' /omni/app/AppDynamics/AppServerAgent/conf/controller-info.xml
+    - sed -i 's|<credential-store-password></credential-store-password>|<controller-keystore-password>appdynamics</controller-keystore-password>|g' /omni/app/JVM2/AppDynamics/AppServerAgent/conf/controller-info.xml
+    - sed -i 's|<credential-store-filename></credential-store-filename>|<controller-keystore-filename>/omni/app/JVM2/AppDynamics/AppServerAgent/ver22.8.0.34104/conf/cacerts.jks</controller-keystore-filename>|g' /omni/app/JVM2/AppDynamics/AppServerAgent/conf/controller-info.xml
+    - sed -i 's|<account-name></account-name>|<account-name>bankone</account-name>|g' /omni/app/JVM2/AppDynamics/AppServerAgent/conf/controller-info.xml
+    - sed -i 's|<account-access-key></account-access-key>|<account-access-key>8uir5e9awx9s</account-access-key>|g' /omni/app/JVM2/AppDynamics/AppServerAgent/conf/controller-info.xml
+    #####################################################################################################
+
+  - name: Stopping Jap service
+    include_role: 
+      name: stop_jap_service
+
+  - name: Starting Jap service
+    include_role:
+      name: start_jap_service
+
+  - pause:
+      seconds: 5

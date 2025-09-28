@@ -1,0 +1,92 @@
+---
+- hosts: [stgsvr17,stgsvr18]
+  become: yes
+  gather_facts: no
+  serial: 1
+  vars:
+    v_etc_path: /redbox/esb/jboss-fuse-6.0.0.redhat-024/etc/
+    sms_index: 0
+    mail_index: 0
+    smsEndpointUrl:
+      - "https://api.bonitell.com:443/http/sendmsg?user=smpp&password=d7s82lk6"
+      - "http://10.244.17.180:8100/sms/send?sender=bankone&message_id=20161201195325544-2664918"
+    smsToField:
+      - "to"
+      - "phone"
+    smsUrlPort:
+      - "7171"
+      - "8100"
+    smsUrlScheme:
+      - "https"
+      - "http"
+    mailhost:
+      - "10.244.17.170"
+      - "10.244.27.11"
+    
+  vars_prompt:
+
+    - name: v_otp_sms
+      prompt: "Enter your preferred OTP provider for SMS (Options: Option1, Option2)"
+      private: no
+
+    - name: v_otp_email
+      prompt: "Enter your preferred OTP provider for Email (Options: Option1, Option2)"
+      private: no
+
+  tasks:
+
+    - set_fact:
+        sms_index: "{{ 1 }}"
+      when: v_otp_sms[:3] | upper == 'INF'
+      run_once: yes
+
+    - set_fact:
+        mail_index: "{{ 1 }}"
+      when: v_otp_email[:3] | upper == 'MIC'
+      run_once: yes
+
+    - debug:
+        msg: "Invalid OTP Provider created. Please re-validate."
+      when: v_otp_sms[:3] | upper not in ['CLI','INF'] or v_otp_email[:3] | upper not in ['INF','MIC']
+      run_once: yes
+
+    - meta: end_play
+      when: v_otp_sms[:3] | upper not in ['CLI','INF'] or v_otp_email[:3] | upper not in ['INF','MIC']
+
+    - name: assigning provider values...
+      set_fact:
+        smsEndpointUrl: "{{ smsEndpointUrl[sms_index | int] }}"
+        smsToField: "{{ smsToField[sms_index | int] }}"
+        smsUrlScheme: "{{ smsUrlScheme[sms_index | int] }}"
+        smsUrlPort: "{{ smsUrlPort[sms_index | int] }}"
+        mailhost: "{{ mailhost[mail_index | int] }}"
+      run_once: yes
+
+    - name: preparing template for OTP service...
+      template:
+        src: com.bankone.redbox.service.otp.j2
+        dest: com.bankone.redbox.service.otp.cfg
+        force: yes
+      delegate_to: localhost
+      run_once: yes
+      become: no 
+
+    - name: copying new cfg files to {{ inventory_hostname }}...
+      copy:
+        src: com.bankone.redbox.service.otp.cfg
+        dest: "{{ v_etc_path }}"
+        remote_src: no
+
+    - name: stopping jboss fuse service on {{ inventory_hostname }}...
+      include_role:
+        name: stop_rbx_service
+
+    - pause:
+        seconds: 5
+
+    - name: starting jboss fuse service on {{ inventory_hostname }}...
+      include_role:
+        name: start_rbx_service
+
+    - pause:
+        seconds: 30 

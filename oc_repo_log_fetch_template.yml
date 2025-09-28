@@ -1,0 +1,98 @@
+---
+- hosts: localhost
+  become: no
+  gather_facts: no
+  serial: 1
+  vars_files: ####
+  vars:
+
+    v_home: /home/ansible/ansible_workspace/Openshift/services/oc_repo_log_fetch/
+    v_temp: "{{ v_home ~ 'temp/' }}"
+    v_epoch: "{{ lookup('pipe','date +%s') }}"
+    v_os_svc_thrsh: 3
+
+  tasks:
+    
+    - name: Validating that all included emails are staff owned...
+      set_fact:
+        v_temp_dir_name: "{{ 'log_' ~ v_epoch }}"
+        v_inv_email_cnt: "{{ developer_email | reject('regex','bankone.com$') | list | length }}"
+        v_inv_project_cnt: "{{ openshift_project | reject('regex','^int-pilot$') | reject('regex','^int-prod$') | list | length }}"
+        p_recipients: "{{ developer_email }}"
+      failed_when: no
+        
+    - name: Creating mail components for invalid log request...
+      set_fact:
+        p_body: "{{ 'Your most recent log fetch request failed for one of the following reasons: \n\n*Contains unauthorized email address(es).\n*Requesting too many logs.\n*Invalid project/namespace included.\n\nKindly regularise.' }}"
+        p_subject: "{{ 'Invalid Openshift Log Fetch Request' }}"
+        p_recipients: "{{ developer_email | select('search','bankone.com') | list }}"
+      when: (v_inv_email_cnt | int > 0 | int) or (openshift_service | length > v_os_svc_thrsh | int) or (v_inv_project_cnt | int > 0 | int)
+
+    - name: Sending mail for invalid log request...
+      include_role:
+        name: send_mail_only
+      when: (v_inv_email_cnt | int > 0 | int) or (openshift_service | length > v_os_svc_thrsh | int) or (v_inv_project_cnt | int > 0 | int)
+
+    - meta: end_play
+      when: (v_inv_email_cnt | int > 0 | int) or (openshift_service | length > v_os_svc_thrsh | int) or (v_inv_project_cnt | int > 0 | int)
+
+    - name: Checking that services in config file exist...
+      shell: oc get po -n {{ item[0] }} | grep -i {{ item[1] }} | awk '{print $1}' | xargs shuf -n1 -e
+      async: 100
+      poll: 2
+      register: v_svc_list
+      loop: "{{ openshift_project | product(openshift_service) | list }}"
+
+    - name: Creating mail components for invalid Openshift service names...
+      set_fact:
+        p_body: "{{ 'Your most recent log fetch request failed because the service(s) included on the .cfg file do not exist. Kindly regularise.'}}"
+        p_subject: "{{ 'Invalid Openshift Log Fetch Request' }}"
+      when: v_svc_list.results | map(attribute='stdout') | list | unique == [""]
+
+    - name: Sending mail for invalid log request...
+      include_role:
+        name: send_mail_only
+      when: v_svc_list.results | map(attribute='stdout') | list | unique == [""]
+
+    - meta: end_play
+      when: v_svc_list.results | map(attribute='stdout') | list | unique == [""]
+
+    - name: Ensuring temporary directory is created...
+      file:
+        path: "{{ v_temp ~ v_temp_dir_name }}"
+        state: directory
+      
+    - name: Fetching requested logs...
+      shell: oc logs -n {{ item.item[0] }} {{ item.stdout }} > {{ v_temp ~ v_temp_dir_name ~ '/' ~ item.item[0].split('-')[1] ~ '_' ~ item.stdout }}
+      when: item.stdout | length > 0 | int
+      failed_when: no
+      async: 100
+      poll: 2
+      with_items: "{{ v_svc_list.results }}"
+
+    - name: Archiving files...
+      archive:
+        path: "{{ v_temp ~ v_temp_dir_name }}"
+        dest: "{{ v_temp ~ v_temp_dir_name ~ '.zip' }}"
+        format: zip
+        remove: yes
+
+    - name: Setting up mail body and attachments...
+      set_fact:
+        p_subject: "{{ 'Openshift Log Request' }}"
+        p_body: "{{ 'Kindly find Openshift logs attached.' }}"
+        p_attachments: "{{ v_temp ~ v_temp_dir_name ~ '.zip' }}"
+
+    - name: Sending mail with logs attached...
+      include_role:
+        name: send_mail
+
+    - name: Cleaning up temporary artifacts...
+      file:
+        path: "{{ item }}"
+        state: absent
+      with_items: 
+        - "{{ v_temp ~ v_temp_dir_name ~ '.zip' }}"
+        - "{{ v_temp ~ v_temp_dir_name }}"
+
+
